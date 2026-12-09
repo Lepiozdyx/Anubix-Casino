@@ -1,17 +1,6 @@
 import SwiftUI
 import Charts
 
-private struct DemoNote: View {
-    @Environment(Store.self) private var store
-    var body: some View {
-        if store.s.demo {
-            Text("Some data is a sample so you can see how it looks. You can reset it in Settings.")
-                .font(Typo.body(13)).foregroundStyle(Pal.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
 // MARK: - Progress
 
 struct ProgressScreen: View {
@@ -74,14 +63,14 @@ struct ProgressScreen: View {
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Best results").font(Typo.title(19)).goldText()
-                        best(L.memory.title, "level \(store.s.memBest)")
+                        best(L.memory.title, store.s.memRounds > 0 ? "level \(store.s.memBest)" : "not yet")
                         best(L.pairs.title, store.s.pairsBest > 0 ? "\(store.s.pairsBest) moves" : "not yet")
                         best(L.sequence.title, store.s.seqBest > 0 ? "chain of \(store.s.seqBest)" : "not yet")
                     }
                     .padding(14).stone()
 
                     Text("Amulets").font(Typo.title(19)).goldText()
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 14) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4), spacing: 14) {
                         ForEach(Store.achievements) { a in
                             let on = a.check(store.s)
                             VStack(spacing: 5) {
@@ -99,7 +88,6 @@ struct ProgressScreen: View {
                             .accessibilityElement(children: .combine)
                         }
                     }
-                    DemoNote()
                 }
                 .padding(.horizontal, 16).padding(.bottom, 100)
             }
@@ -152,7 +140,6 @@ struct JournalView: View {
                         Text("Empty for now. Your first entry will appear here.").font(Typo.body(15)).foregroundStyle(Pal.muted)
                     }
                     ForEach(store.s.journal) { e in entry(e) }
-                    DemoNote()
                 }
                 .padding(.horizontal, 16).padding(.bottom, 100)
             }
@@ -221,7 +208,6 @@ struct JournalView: View {
             }
             if !e.note.isEmpty { Text(e.note).font(Typo.body(15)).foregroundStyle(Pal.ink).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                if e.sample { Text("Sample").font(Typo.body(12, .bold)).foregroundStyle(Pal.goldDeep) }
                 Spacer()
                 Button(confirmDelete == e.id ? "Delete for sure?" : "Delete") {
                     if confirmDelete == e.id {

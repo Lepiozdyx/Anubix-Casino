@@ -13,7 +13,7 @@ struct JournalEntry: Codable, Identifiable {
     var helped: [String]
     var mood: Int
     var note: String
-    var sample = false
+    var sample = false // Identifies entries from older demo installs.
 }
 struct Hotline: Codable, Identifiable, Hashable {
     var id = UUID()
@@ -55,7 +55,7 @@ struct AppState: Codable {
     var usage: [String: Int] = [:]
     var limitShownDay = ""
     var unlocked: [String] = []
-    var demo = false
+    var demo = false // Identifies older saves with seeded progress.
 }
 
 enum Day {
@@ -117,15 +117,10 @@ final class Store {
     private(set) var todayMinutes = 0
 
     init() {
-        let initial: AppState
-        if let data = UserDefaults.standard.data(forKey: Store.key),
-           let saved = try? JSONDecoder().decode(AppState.self, from: data) {
-            initial = saved
-        } else {
-            var demo = AppState()
-            Store.seedDemo(&demo)
-            initial = demo
+        let saved = UserDefaults.standard.data(forKey: Store.key).flatMap {
+            try? JSONDecoder().decode(AppState.self, from: $0)
         }
+        let initial = saved.map { $0.demo ? Store.clearDemoProgress($0) : $0 } ?? AppState()
         s = initial
         shownWisdom = initial.wisdom
         usage = initial.usage
@@ -153,25 +148,18 @@ final class Store {
         Sound.shared.setEnabled(s.settings.sound)
     }
 
-    /// Sample data so the progress screens aren't empty on first launch.
-    static func seedDemo(_ st: inout AppState) {
-        st.demo = true
-        st.wisdom = 126
-        st.memLevel = 3; st.memBest = 3; st.memRounds = 9; st.memPerfect = 2
-        let accs = [0.6, 0.67, 0.73, 0.8, 0.75, 0.87]
-        for (i, a) in accs.enumerated() { st.memHist.append(MemRound(day: Day.key(i - 6), acc: a)) }
-        st.memHist.append(MemRound(day: Day.key(-2), acc: 0.8))
-        st.impulses = 2
-        st.breathSec = 240
-        st.breathHist = [BreathRec(day: Day.key(-3), sec: 180, mood: 3), BreathRec(day: Day.key(-1), sec: 60, mood: 2)]
-        st.pairsBest = 14; st.pairsGames = 2; st.seqBest = 6
-        st.journal = [
-            JournalEntry(date: Date().addingTimeInterval(-86400 * 1.2), wanted: true, resisted: true,
-                         helped: ["Ra's Breath", "A walk"], mood: 3,
-                         note: "Felt the urge after work. Three minutes of breathing and it passed.", sample: true),
-            JournalEntry(date: Date().addingTimeInterval(-86400 * 3.4), wanted: false, resisted: false,
-                         helped: ["Memory game"], mood: 4, note: "A calm day.", sample: true)
-        ]
+    private static func clearDemoProgress(_ saved: AppState) -> AppState {
+        // Older builds mixed sample and earned results in the same counters.
+        var clean = AppState()
+        clean.onboarded = saved.onboarded
+        clean.tutorialDone = saved.tutorialDone
+        clean.journal = saved.journal.filter { !$0.sample }
+        clean.reason = saved.reason
+        clean.closeName = saved.closeName
+        clean.closePhone = saved.closePhone
+        clean.customLines = saved.customLines
+        clean.settings = saved.settings
+        return clean
     }
 
     func resetAll() {
