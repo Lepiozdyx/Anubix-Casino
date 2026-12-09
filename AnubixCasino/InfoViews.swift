@@ -20,10 +20,13 @@ struct ProgressScreen: View {
     private struct DayAcc: Identifiable { let id: String; let label: String; let acc: Double? }
 
     private var days: [DayAcc] {
-        (-13...0).map { o in
-            let k = Day.key(o)
-            let h = store.s.memHist.filter { $0.day == k }
-            return DayAcc(id: k, label: String(Int(k.suffix(2)) ?? 0), acc: h.isEmpty ? nil : h.map(\.acc).reduce(0, +) / Double(h.count) * 100)
+        let days = (-13...0).map { Day.key($0) }
+        let grouped = Dictionary(grouping: store.s.memHist, by: \.day)
+        return days.map { day in
+            let average = grouped[day].map { rounds in
+                rounds.reduce(0) { $0 + $1.acc } / Double(rounds.count) * 100
+            }
+            return DayAcc(id: day, label: String(Int(day.suffix(2)) ?? 0), acc: average)
         }
     }
 

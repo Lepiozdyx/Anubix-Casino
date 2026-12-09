@@ -2,7 +2,12 @@ import SwiftUI
 
 // MARK: - Temple hall (lobby)
 
+private enum TempleScroll {
+    static let space = "Temple scroll"
+}
+
 struct HomeView: View {
+    @State private var viewportHeight: CGFloat = 0
     @Environment(Store.self) private var store
 
     var body: some View {
@@ -21,16 +26,16 @@ struct HomeView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         stats
-                        MachineCard(mode: L.memory, reels: 5, height: 92, extra: "Level \(store.s.memLevel)") { store.go(.memory) }
+                        MachineCard(mode: L.memory, reels: 5, height: 92, viewportHeight: viewportHeight, extra: "Level \(store.s.memLevel)") { store.go(.memory) }
                             .tourTarget(.memoryCard).id(TourTarget.memoryCard)
                         HStack(spacing: 12) {
-                            MachineCard(mode: L.pairs, reels: 3, height: 70, extra: nil) { store.go(.pairs) }
-                            MachineCard(mode: L.sequence, reels: 3, height: 70, extra: nil) { store.go(.sequence) }
+                            MachineCard(mode: L.pairs, reels: 3, height: 70, viewportHeight: viewportHeight, extra: nil) { store.go(.pairs) }
+                            MachineCard(mode: L.sequence, reels: 3, height: 70, viewportHeight: viewportHeight, extra: nil) { store.go(.sequence) }
                         }
                         HStack(spacing: 12) {
-                            MachineCard(mode: L.breath, reels: 0, height: 70, extra: nil) { store.go(.breath) }
+                            MachineCard(mode: L.breath, reels: 0, height: 70, viewportHeight: viewportHeight, extra: nil) { store.go(.breath) }
                                 .tourTarget(.breathCard).id(TourTarget.breathCard)
-                            MachineCard(mode: L.calm, reels: 3, height: 70, extra: nil, slow: true) { store.go(.calm) }
+                            MachineCard(mode: L.calm, reels: 3, height: 70, viewportHeight: viewportHeight, extra: nil, slow: true) { store.go(.calm) }
                         }
                         dailyGoals
                         Button { store.go(.about) } label: {
@@ -41,6 +46,8 @@ struct HomeView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, 90)
                 }
+                .coordinateSpace(name: TempleScroll.space)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
                 .scrollIndicators(.hidden)
                 .onChange(of: store.tourStep) { _, step in
                     let target: TourTarget? = step == 1 ? .memoryCard : step == 2 ? .breathCard : nil
@@ -119,10 +126,11 @@ struct MachineCard: View {
     let mode: L.Mode
     let reels: Int
     let height: CGFloat
+    let viewportHeight: CGFloat
     let extra: String?
     var slow = false
     let action: () -> Void
-    @State private var pressed = false
+    @State private var previewVisible = false
 
     var body: some View {
         Button {
@@ -137,13 +145,14 @@ struct MachineCard: View {
                 .padding(.top, reels == 5 ? 22 : 16)
                 Group {
                     if reels > 0 {
-                        HStack(spacing: 4) {
-                            ForEach(0..<reels, id: \.self) { i in
-                                MiniReel(speed: (slow ? 10 : 22) + Double(i) * 4, seed: i + reels)
-                            }
-                        }
+                        ReelPreview(count: reels, spacing: 4, speed: slow ? 10 : 22, speedStep: 4,
+                                    seed: reels, active: previewVisible)
+                            .onGeometryChange(for: Bool.self) { geometry in
+                                let frame = geometry.frame(in: .named(TempleScroll.space))
+                                return frame.maxY > 0 && frame.minY < viewportHeight
+                            } action: { previewVisible = $0 }
                     } else {
-                        SunDisk().frame(height: height + 10).frame(maxWidth: .infinity)
+                        SunDisk(spin: false).frame(height: height + 10).frame(maxWidth: .infinity)
                     }
                 }
                 .frame(height: height)

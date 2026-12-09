@@ -149,25 +149,28 @@ struct OnboardingView: View {
 
     @ViewBuilder private func art(_ i: Int) -> some View {
         switch i {
-        case 0: GatesArt()
-        case 1: ReelsArt()
-        case 2: SunDisk().scaleEffect(1).modifier(Breathing())
-        default: ScalesArt()
+        case 0: GatesArt(active: page == i)
+        case 1: ReelsArt(active: page == i)
+        case 2: SunDisk(spin: page == i).modifier(Breathing(active: page == i))
+        default: ScalesArt(active: page == i)
         }
     }
 }
 
 private struct Breathing: ViewModifier {
+    let active: Bool
     @Environment(\.reduceMotionAll) private var reduce
     @State private var big = false
     func body(content: Content) -> some View {
         content.scaleEffect(big ? 1 : 0.78)
-            .onAppear { if !reduce { withAnimation(.easeInOut(duration: 4).repeatForever(autoreverses: true)) { big = true } } }
+            .animation(active && !reduce ? .easeInOut(duration: 4).repeatForever(autoreverses: true) : nil, value: big)
+            .onChange(of: active && !reduce, initial: true) { _, running in big = running }
     }
 }
 
 /// Anubis opens the gates.
 struct GatesArt: View {
+    let active: Bool
     @State private var open = false
     @Environment(\.reduceMotionAll) private var reduce
     var body: some View {
@@ -176,8 +179,8 @@ struct GatesArt: View {
             let gate = ArchShape(arch: 0.32, corner: 2)
             ZStack {
                 gate.fill(Color(hex: 0x1B1407))
-                SunDisk().frame(width: w * 0.9).opacity(open ? 0.8 : 0).offset(y: -h * 0.06)
-                SymbolView(symbol: .anubis, alive: open).frame(width: w * 0.42).offset(y: h * 0.08)
+                SunDisk(spin: active && open).frame(width: w * 0.9).opacity(open ? 0.8 : 0).offset(y: -h * 0.06)
+                SymbolView(symbol: .anubis, alive: active && open && !reduce).frame(width: w * 0.42).offset(y: h * 0.08)
                     .scaleEffect(open ? 1 : 0.85)
                 HStack(spacing: 0) {
                     doorLeaf.offset(x: open ? -w * 0.4 : 0)
@@ -190,7 +193,8 @@ struct GatesArt: View {
             .frame(width: w, height: h, alignment: .bottom)
             .overlay(alignment: .bottom) { Capsule().fill(Pal.gold).frame(width: w * 0.92, height: 7) }
         }
-        .onAppear {
+        .onChange(of: active, initial: true) { _, visible in
+            guard visible, !open else { return }
             withAnimation(reduce ? nil : .easeInOut(duration: 1.8).delay(0.5)) { open = true }
         }
     }
@@ -207,6 +211,9 @@ struct GatesArt: View {
 
 /// Reels with symbols to remember.
 struct ReelsArt: View {
+    let active: Bool
+    @Environment(\.reduceMotionAll) private var reduce
+    @Environment(\.scenePhase) private var scenePhase
     @State private var covered = false
     var body: some View {
         ZStack {
@@ -216,17 +223,18 @@ struct ReelsArt: View {
                 Text("ANUBIX").font(Typo.display(15)).tracking(4).foregroundStyle(Pal.ink)
                     .padding(.horizontal, 16).padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Pal.gold))
-                HStack(spacing: 6) {
-                    ForEach(0..<3, id: \.self) { i in
-                        MiniReel(speed: 40 + Double(i) * 12, seed: i)
-                            .overlay {
-                                if covered && i == 1 {
-                                    StoneTile().aspectRatio(1, contentMode: .fit).padding(5)
-                                        .transition(.move(edge: .top).combined(with: .opacity))
-                                }
+                ReelPreview(count: 3, spacing: 6, speed: 40, speedStep: 12, seed: 0, active: active)
+                    .overlay {
+                        if covered {
+                            GeometryReader { geometry in
+                                let size = max(0, (geometry.size.width - 12) / 3 - 10)
+                                StoneTile()
+                                    .frame(width: size, height: size)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                             }
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        }
                     }
-                }
                 .padding(6)
                 .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x0A0C16)))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Pal.gold2, lineWidth: 2))
@@ -234,44 +242,14 @@ struct ReelsArt: View {
             }
             .padding(.horizontal, 22).padding(.top, 40).padding(.bottom, 20)
         }
-        .task {
+        .task(id: active && !reduce && scenePhase == .active) {
+            covered = false
+            guard active, !reduce, scenePhase == .active else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.8))
+                do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
                 withAnimation(.spring(duration: 0.45)) { covered.toggle() }
             }
         }
-    }
-}
-
-/// An endlessly spinning reel for the preview.
-struct MiniReel: View {
-    var speed: Double = 40
-    var seed = 0
-    @Environment(\.reduceMotionAll) private var reduce
-    private var syms: [EgyptSymbol] {
-        let all = EgyptSymbol.allCases
-        return (0..<6).map { all[($0 * 3 + seed * 4) % all.count] }
-    }
-    var body: some View {
-        GeometryReader { g in
-            let c = g.size.width
-            let total = c * 6
-            TimelineView(.animation(minimumInterval: 1 / 40, paused: reduce)) { tl in
-                let t = tl.date.timeIntervalSinceReferenceDate
-                let off = reduce ? 0 : (t * speed).truncatingRemainder(dividingBy: total)
-                VStack(spacing: 0) {
-                    ForEach(0..<12, id: \.self) { i in
-                        SymbolView(symbol: syms[i % 6]).padding(c * 0.12).frame(width: c, height: c)
-                    }
-                }
-                .offset(y: off - total)
-            }
-            .frame(width: c, height: g.size.height, alignment: .top)
-            .clipped()
-        }
-        .background(Pal.reel)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(ReelShade())
     }
 }
 
@@ -289,9 +267,11 @@ struct ReelShade: View {
 
 /// The scales of Maat: feather and lotus in balance. The pans always hang straight.
 struct ScalesArt: View {
+    let active: Bool
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.reduceMotionAll) private var reduce
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduce)) { tl in
+        TimelineView(.animation(paused: !active || reduce || scenePhase != .active)) { tl in
             ScalesScene(angle: reduce ? 0 : sin(tl.date.timeIntervalSinceReferenceDate * 1.1) * 0.07)
         }
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 @main
 struct AnubixCasinoApp: App {
@@ -34,7 +35,7 @@ struct RootView: View {
     var body: some View {
         ZStack {
             ZStack {
-                NightBackground()
+                NightBackground(animate: !store.screen.isTab)
                 screenView
                     .id(store.screen)
                     .transition(.opacity)
@@ -56,7 +57,12 @@ struct RootView: View {
         .environment(\.reduceMotionAll, sysReduce || store.s.settings.reduceMotion)
         .onReceive(timer) { _ in store.tick(active: phase == .active) }
         .onChange(of: phase) { _, p in
-            if p != .active { store.tick(active: false) } else { store.applySettings() }
+            if p != .active {
+                store.tick(active: false)
+                if p == .background { store.flushSaves() }
+            } else {
+                store.applySettings()
+            }
         }
     }
 
@@ -82,6 +88,8 @@ struct RootView: View {
 // MARK: - Night Egypt background
 
 struct NightBackground: View {
+    let animate: Bool
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.reduceMotionAll) private var reduce
     private struct Star { let x, y, r, a, ph: Double }
     private static let stars: [Star] = {
@@ -91,7 +99,8 @@ struct NightBackground: View {
     }()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 24, paused: reduce)) { tl in
+        let moving = animate && !reduce
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !moving || scenePhase != .active)) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 let w = size.width, h = size.height
@@ -100,7 +109,7 @@ struct NightBackground: View {
                     startPoint: .zero, endPoint: CGPoint(x: 0, y: h)))
                 // stars
                 for (i, s) in Self.stars.enumerated() {
-                    let tw = i % 5 == 0 && !reduce ? 0.55 + 0.45 * sin(t * 1.6 + s.ph) : 1
+                    let tw = i % 5 == 0 && moving ? 0.55 + 0.45 * sin(t * 1.6 + s.ph) : 1
                     ctx.fill(Path(ellipseIn: CGRect(x: s.x * w, y: s.y * h, width: s.r * 2, height: s.r * 2)),
                              with: .color(Pal.ivory.opacity(s.a * tw)))
                 }
@@ -123,7 +132,7 @@ struct NightBackground: View {
                 let p1 = pyr(small, w * 0.22, Color(hex: 0x1D2858), Color(hex: 0x111A3C))
                 let p2 = pyr(big, w * 0.34, Color(hex: 0x22306A), Color(hex: 0x131C42))
                 // light sliding across the pyramids
-                if !reduce {
+                if moving {
                     var clip = Path(); clip.addPath(far); clip.addPath(p1); clip.addPath(p2)
                     var c2 = ctx
                     c2.clip(to: clip)
@@ -140,7 +149,7 @@ struct NightBackground: View {
                 dune.addLine(to: CGPoint(x: w, y: base)); dune.addLine(to: CGPoint(x: 0, y: base)); dune.closeSubpath()
                 ctx.fill(dune, with: .color(Color(hex: 0x070A16)))
                 // sand dust
-                if !reduce {
+                if moving {
                     for i in 0..<16 {
                         let sp = 10.0 + Double(i % 5) * 2.5
                         let p = ((t + Double(i) * 3.1).truncatingRemainder(dividingBy: sp)) / sp
@@ -235,6 +244,7 @@ struct FXLayer: View {
 // MARK: - Tab bar
 
 struct TabBar: View {
+    @Environment(\.reduceMotionAll) private var reduce
     @Environment(Store.self) private var store
     var body: some View {
         HStack(spacing: 0) {
@@ -257,7 +267,7 @@ struct TabBar: View {
         let on = store.screen == s
         return Button {
             Haptic.tap(); Sound.shared.play(.tap)
-            store.go(s, doors: false)
+            store.selectTab(s)
         } label: {
             VStack(spacing: 3) {
                 SVGShape(d: icon, box: 24)
@@ -266,6 +276,7 @@ struct TabBar: View {
                 Text(title).font(Typo.body(12, .semibold))
             }
             .foregroundStyle(on ? Pal.gold1 : Pal.muted)
+            .animation(reduce ? nil : .easeOut(duration: 0.15), value: on)
             .frame(maxWidth: .infinity, minHeight: 50)
             .contentShape(Rectangle())
         }
@@ -290,7 +301,9 @@ struct Header<Trailing: View>: View {
                         .frame(width: 44, height: 44)
                         .background(Circle().fill(Pal.night.opacity(0.7)))
                         .overlay(Circle().strokeBorder(Pal.gold3, lineWidth: 1))
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel(L.back)
             }
             Text(title).font(Typo.title(21)).goldText().lineLimit(1).minimumScaleFactor(0.7)

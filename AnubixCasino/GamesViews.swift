@@ -443,6 +443,7 @@ struct CalmReelsView: View {
     @State private var busy = false
     @State private var text: String?
     @State private var lastIdx = -1
+    @State private var spinTask: Task<Void, Never>?
 
     var body: some View {
         GeometryReader { geo in
@@ -454,14 +455,12 @@ struct CalmReelsView: View {
                         Text("No points and no wins. Just watch, breathe and stop whenever you like.")
                             .font(Typo.body(15)).foregroundStyle(Pal.muted).multilineTextAlignment(.center)
                         Cabinet(idle: free) {
-                            HStack(spacing: 6) {
-                                ForEach(0..<3, id: \.self) { i in
-                                    if free {
-                                        MiniReel(speed: 18 + Double(i) * 5, seed: i * 2)
-                                            .frame(width: cell, height: cell * 3)
-                                    } else {
-                                        ReelView(model: reels[i], cell: cell)
-                                    }
+                            if free {
+                                ReelPreview(count: 3, spacing: 6, speed: 18, speedStep: 5, seed: 0, seedStep: 2)
+                                    .frame(width: cell * 3 + 12, height: cell * 3)
+                            } else {
+                                HStack(spacing: 6) {
+                                    ForEach(0..<3, id: \.self) { i in ReelView(model: reels[i], cell: cell) }
                                 }
                             }
                         }
@@ -482,27 +481,29 @@ struct CalmReelsView: View {
                         .frame(minHeight: 96)
                         .padding(.horizontal, 16)
 
-                        SpinButton(title: free ? "STOP" : "AGAIN", enabled: !busy) { toggle(cell: cell) }
+                        SpinButton(title: free ? "STOP" : "AGAIN", enabled: !busy) { toggle() }
                     }
                     .padding(.bottom, 24)
                 }
             }
         }
+        .onDisappear { spinTask?.cancel() }
     }
 
-    private func toggle(cell: CGFloat) {
+    private func toggle() {
         if free {
             busy = true
             withAnimation { text = nil }
             free = false
-            Task { @MainActor in
+            spinTask = Task { @MainActor in
                 await withTaskGroup(of: Void.self) { g in
                     for i in 0..<3 {
                         let r = reels[i]
                         let fin = (0..<3).map { _ in EgyptSymbol.allCases.randomElement()! }
-                        g.addTask { await r.spin(to: fin, index: i, cell: cell, reduce: reduce, slow: true) }
+                        g.addTask { await r.spin(to: fin, index: i, reduce: reduce, slow: true) }
                     }
                 }
+                guard !Task.isCancelled else { return }
                 var k = Int.random(in: 0..<L.affirmations.count)
                 if k == lastIdx { k = (k + 1) % L.affirmations.count }
                 lastIdx = k

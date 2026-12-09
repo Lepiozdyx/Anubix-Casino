@@ -1,36 +1,276 @@
 import SwiftUI
+import UIKit
 
-/// Model of a single reel: a strip of symbols and its offset.
+private enum ReelFrames {
+    static let interval: TimeInterval = 1.0 / 30
+    static let origin = ContinuousClock.now
+
+    static var elapsed: TimeInterval {
+        seconds(origin.duration(to: .now))
+    }
+
+    static func seconds(_ duration: Duration) -> TimeInterval {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+}
+
+private struct ReelArtwork {
+    @MainActor static let shared: Self = {
+        let images = EgyptSymbol.allCases.reduce(into: [EgyptSymbol: CGImage]()) { images, symbol in
+            let renderer = ImageRenderer(content: SymbolView(symbol: symbol).frame(width: 100, height: 100))
+            renderer.scale = 3
+            if let image = renderer.cgImage {
+                images[symbol] = image
+            }
+        }
+        return Self(images: images)
+    }()
+
+    let images: [EgyptSymbol: CGImage]
+
+    func draw(_ strip: [EgyptSymbol], in context: GraphicsContext, viewport: CGRect,
+              offset: CGFloat, padding: CGFloat, stretched: Bool) {
+        let cell = viewport.width
+        guard cell > 0, viewport.height > 0, !strip.isEmpty else { return }
+        let first = Int(floor(-offset / cell))
+        let last = Int(ceil((viewport.height - offset) / cell))
+        let imageWidth = cell * (1 - padding * 2)
+        let imageHeight = imageWidth * (stretched ? 1.18 : 1)
+        var layer = context
+        layer.clip(to: Path(roundedRect: viewport, cornerRadius: 8))
+
+        for row in first..<last where strip.indices.contains(row) {
+            let rect = CGRect(x: viewport.minX + (cell - imageWidth) / 2,
+                              y: viewport.minY + CGFloat(row) * cell + offset + (cell - imageHeight) / 2,
+                              width: imageWidth, height: imageHeight)
+            let symbol = strip[row]
+            if let image = images[symbol] {
+                layer.draw(Image(decorative: image, scale: 3), in: rect)
+            } else {
+                var vector = layer
+                vector.translateBy(x: rect.minX, y: rect.minY)
+                vector.scaleBy(x: rect.width / 100, y: rect.height / 100)
+                Glyphs.draw(symbol, vector, t: nil)
+            }
+        }
+    }
+}
+
+/// Cached previews animate in Core Animation, independently of SwiftUI updates.
+struct ReelPreview: View {
+    let count: Int
+    let spacing: CGFloat
+    let speed: Double
+    let speedStep: Double
+    let seed: Int
+    var seedStep = 1
+    var active = true
+
+    @Environment(\.reduceMotionAll) private var reduce
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let moving = active && !reduce && scenePhase == .active
+        let symbols = EgyptSymbol.allCases
+        let strips = (0..<count).map { column in
+            let sequence = (0..<6).map { row in
+                symbols[(row * 3 + (seed + column * seedStep) * 4) % symbols.count]
+            }
+            return PreviewReelStrip(symbols: sequence, speed: speed + Double(column) * speedStep)
+        }
+        HStack(spacing: spacing) {
+            ForEach(0..<count, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: 8).fill(Pal.reel)
+            }
+        }
+        .overlay {
+            PreviewReelLayers(strips: strips, spacing: spacing, moving: moving)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .overlay {
+            HStack(spacing: spacing) {
+                ForEach(0..<count, id: \.self) { _ in ReelShade() }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct PreviewReelStrip: Equatable {
+    let symbols: [EgyptSymbol]
+    let speed: Double
+
+    // Preview sequences reuse one of five possible symbol orders.
+    @MainActor private static var textures: [[EgyptSymbol]: UIImage] = [:]
+
+    @MainActor
+    var texture: CGImage? {
+        if let cached = Self.textures[symbols] { return cached.cgImage }
+        let sprites = ReelArtwork.shared.images
+        let size = CGSize(width: 100, height: 100 * symbols.count)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            for (row, symbol) in symbols.enumerated() {
+                if let sprite = sprites[symbol] {
+                    UIImage(cgImage: sprite, scale: 3, orientation: .up)
+                        .draw(in: CGRect(x: 12, y: 100 * row + 12, width: 76, height: 76))
+                }
+            }
+        }
+        Self.textures[symbols] = image
+        return image.cgImage
+    }
+}
+
+private struct PreviewReelLayers: UIViewRepresentable {
+    let strips: [PreviewReelStrip]
+    let spacing: CGFloat
+    let moving: Bool
+
+    func makeUIView(context: Context) -> PreviewReelView {
+        let view = PreviewReelView()
+        view.isUserInteractionEnabled = false
+        view.isOpaque = false
+        return view
+    }
+
+    func updateUIView(_ view: PreviewReelView, context: Context) {
+        view.configure(strips: strips, spacing: spacing, moving: moving)
+    }
+}
+
+private final class PreviewReelView: UIView {
+    private var strips: [PreviewReelStrip] = []
+    private var columns: [(window: CALayer, track: CAReplicatorLayer, texture: CALayer)] = []
+    private var spacing: CGFloat = 0
+    private var moving = false
+    private var layoutSize = CGSize.zero
+
+    func configure(strips: [PreviewReelStrip], spacing: CGFloat, moving: Bool) {
+        if self.strips != strips {
+            self.strips = strips
+            columns.forEach { $0.window.removeFromSuperlayer() }
+            columns = strips.map { strip in
+                let window = CALayer()
+                window.cornerRadius = 8
+                window.masksToBounds = true
+                let track = CAReplicatorLayer()
+                track.anchorPoint = .zero
+                let texture = CALayer()
+                texture.contents = strip.texture
+                track.addSublayer(texture)
+                window.addSublayer(track)
+                layer.addSublayer(window)
+                return (window, track, texture)
+            }
+            layoutSize = .zero
+            setNeedsLayout()
+        }
+        if self.spacing != spacing {
+            self.spacing = spacing
+            layoutSize = .zero
+            setNeedsLayout()
+        }
+        if self.moving != moving {
+            self.moving = moving
+            updatePlayback()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size != layoutSize else { return }
+        layoutSize = bounds.size
+        guard !columns.isEmpty else { return }
+        let cell = (bounds.width - CGFloat(columns.count - 1) * spacing) / CGFloat(columns.count)
+        guard cell > 0, bounds.height > 0 else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, column) in columns.enumerated() {
+            let length = cell * CGFloat(strips[index].symbols.count)
+            column.window.frame = CGRect(x: CGFloat(index) * (cell + spacing), y: 0, width: cell, height: bounds.height)
+            column.track.bounds = CGRect(x: 0, y: 0, width: cell, height: length)
+            column.track.instanceCount = Int(ceil(bounds.height / length)) + 1
+            column.track.instanceTransform = CATransform3DMakeTranslation(0, length, 0)
+            column.texture.frame = column.track.bounds
+            column.track.removeAnimation(forKey: "reel")
+        }
+        CATransaction.commit()
+        updatePlayback()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updatePlayback()
+    }
+
+    private func updatePlayback() {
+        for (index, column) in columns.enumerated() {
+            let length = column.track.bounds.height
+            guard moving, window != nil, length > 0 else {
+                column.track.removeAnimation(forKey: "reel")
+                continue
+            }
+            guard column.track.animation(forKey: "reel") == nil else { continue }
+            let frames = max(1, Int((length / strips[index].speed / ReelFrames.interval).rounded()))
+            let step = length / CGFloat(frames)
+            let animation = CAKeyframeAnimation(keyPath: "position.y")
+            animation.calculationMode = .discrete
+            animation.values = (0..<frames).map { Double(CGFloat($0) * step - length) }
+            animation.keyTimes = (0...frames).map { NSNumber(value: Double($0) / Double(frames)) }
+            animation.duration = Double(frames) * ReelFrames.interval
+            animation.beginTime = column.track.convertTime(CACurrentMediaTime(), from: nil) - ReelFrames.elapsed
+            animation.repeatCount = .infinity
+            column.track.add(animation, forKey: "reel")
+        }
+    }
+}
+
 @Observable
 final class ReelModel {
-    var strip: [EgyptSymbol]
-    var offset: CGFloat = 0
-    var bounce: CGFloat = 0
-    var spinning = false
+    struct Motion {
+        let startedAt: ContinuousClock.Instant
+        let duration: TimeInterval
+        let distanceInCells: Int
+        let effects: Bool
 
-    init() { strip = (0..<3).map { _ in EgyptSymbol.allCases.randomElement()! } }
-
-    var visible: [EgyptSymbol] { Array(strip.prefix(3)) }
-
-    /// Spin with deceleration and a "bounce"; symbols move down like in a real machine.
-    @MainActor
-    func spin(to final: [EgyptSymbol], index i: Int, cell: CGFloat, reduce: Bool, slow: Bool = false) async {
-        let current = visible
-        let n = reduce ? 3 : (slow ? 10 : 14) + i * 4
-        let filler = (0..<n).map { _ in EgyptSymbol.allCases.randomElement()! }
-        var tx = Transaction(); tx.disablesAnimations = true
-        withTransaction(tx) {
-            strip = final + filler + current
-            offset = -CGFloat(n + 3) * cell
-            spinning = !reduce
+        func progress(at time: ContinuousClock.Instant) -> Double {
+            min(1, max(0, ReelFrames.seconds(startedAt.duration(to: time)) / duration))
         }
-        try? await Task.sleep(for: .milliseconds(30))
-        let d = reduce ? 0.25 : (slow ? 1.8 + Double(i) * 0.6 : 0.95 + Double(i) * 0.28)
-        withAnimation(.timingCurve(0.22, 0.5, 0.25, 1, duration: d)) { offset = 0 }
-        try? await Task.sleep(for: .seconds(d * 0.78))
-        spinning = false
-        try? await Task.sleep(for: .seconds(d * 0.22))
-        withTransaction(tx) { strip = final; offset = 0; bounce = reduce ? 0 : 9 }
+    }
+
+    private(set) var strip = (0..<3).map { _ in EgyptSymbol.allCases.randomElement()! }
+    private(set) var motion: Motion?
+    private(set) var bounce: CGFloat = 0
+
+    /// Keep the outcome and timing independent of the view's cell size.
+    @MainActor
+    func spin(to final: [EgyptSymbol], index: Int, reduce: Bool, slow: Bool = false) async {
+        let fillerCount = reduce ? 3 : (slow ? 10 : 14) + index * 4
+        let filler = (0..<fillerCount).map { _ in EgyptSymbol.allCases.randomElement()! }
+        let duration = reduce ? 0.25 : (slow ? 1.8 + Double(index) * 0.6 : 0.95 + Double(index) * 0.28)
+        let delay = 0.03
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            strip = final + filler + Array(strip.prefix(3))
+            motion = Motion(startedAt: .now.advanced(by: .seconds(delay)), duration: duration,
+                            distanceInCells: final.count + fillerCount, effects: !reduce)
+            bounce = 0
+        }
+
+        try? await Task.sleep(for: .seconds(duration + delay))
+        let cancelled = Task.isCancelled
+        withTransaction(transaction) {
+            strip = final
+            motion = nil
+            bounce = reduce || cancelled ? 0 : 9
+        }
+        guard !cancelled else { return }
         withAnimation(.spring(duration: 0.35, bounce: 0.55)) { bounce = 0 }
         Sound.shared.play(.click)
         Haptic.soft()
@@ -40,32 +280,42 @@ final class ReelModel {
 struct ReelView: View {
     let model: ReelModel
     let cell: CGFloat
+
+    @Environment(\.scenePhase) private var scenePhase
+    private static let easing = UnitCurve.bezier(startControlPoint: .init(x: 0.22, y: 0.5),
+                                                 endControlPoint: .init(x: 0.25, y: 1))
+
     var body: some View {
-        Color.clear
-            .frame(width: cell, height: cell * 3)
-            .overlay(alignment: .top) {
-                VStack(spacing: 0) {
-                    ForEach(Array(model.strip.enumerated()), id: \.offset) { _, s in
-                        SymbolView(symbol: s).padding(cell * 0.1).frame(width: cell, height: cell)
-                            .scaleEffect(x: 1, y: model.spinning ? 1.18 : 1)
-                    }
-                }
-                .opacity(model.spinning ? 0.85 : 1)
-                .blur(radius: model.spinning ? 1.4 : 0)
-                .offset(y: model.offset + model.bounce)
+        let artwork = ReelArtwork.shared
+        let motion = model.motion
+        let strip = model.strip
+        TimelineView(.animation(minimumInterval: motion?.effects == false ? nil : ReelFrames.interval,
+                                paused: motion == nil || scenePhase != .active)) { _ in
+            let progress = motion?.progress(at: .now) ?? 1
+            let position = Self.easing.value(at: progress)
+            let spinning = motion?.effects == true && progress < 0.78
+            Canvas { context, size in
+                let offset = (position - 1) * CGFloat(motion?.distanceInCells ?? 0) * cell
+                artwork.draw(strip, in: context, viewport: CGRect(origin: .zero, size: size),
+                             offset: offset, padding: 0.1, stretched: spinning)
             }
-            .clipped()
-            .background(Pal.reel)
+            .opacity(spinning ? 0.85 : 1)
+            .blur(radius: spinning ? 1.4 : 0)
             .overlay {
-                if model.spinning {
+                if spinning {
                     VStack(spacing: 5) {
                         ForEach(0..<Int(cell * 3 / 9), id: \.self) { _ in Rectangle().fill(Pal.ivory.opacity(0.25)).frame(height: 3) }
                     }
                     .allowsHitTesting(false)
                 }
             }
-            .overlay(ReelShade())
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .offset(y: model.bounce)
+        .frame(width: cell, height: cell * 3)
+        .clipped()
+        .background(Pal.reel)
+        .overlay(ReelShade())
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 

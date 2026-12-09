@@ -7,19 +7,28 @@ final class Sound {
 
     enum Fx { case click, bell, tap, low, coin, door }
 
-    var enabled = true
-    private let engine = AVAudioEngine()
+    private let queue = DispatchQueue(label: "Anubix.audio", qos: .userInitiated)
+    private var enabled = true
+    private lazy var engine = AVAudioEngine()
     private var players: [AVAudioPlayerNode] = []
     private var next = 0
-    private let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+    private lazy var format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
     private var buffers: [Fx: AVAudioPCMBuffer] = [:]
     private var notes: [Int: AVAudioPCMBuffer] = [:]
-    private var ready = false
 
     /// Hijaz mode on D: a soft "Egyptian" colour.
     static let hijaz: [Double] = [293.66, 311.13, 369.99, 392.0, 440.0, 466.16, 523.25]
 
-    private init() {
+    private init() {}
+
+    func setEnabled(_ value: Bool) {
+        queue.async {
+            self.enabled = value
+            if value, self.players.isEmpty { self.prepare() }
+        }
+    }
+
+    private func prepare() {
         try? AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         for _ in 0..<8 {
@@ -29,8 +38,7 @@ final class Sound {
         }
         engine.mainMixerNode.outputVolume = 0.9
         buildBuffers()
-        do { try engine.start(); ready = true } catch { ready = false }
-        players.forEach { $0.play() }
+        try? engine.start()
     }
 
     private func make(_ dur: Double, _ f: (Double, Int) -> Double) -> AVAudioPCMBuffer {
@@ -82,18 +90,26 @@ final class Sound {
     }
 
     func play(_ fx: Fx) {
-        guard enabled, ready, let b = buffers[fx] else { return }
-        schedule(b)
+        queue.async {
+            guard self.enabled else { return }
+            if self.players.isEmpty { self.prepare() }
+            if let buffer = self.buffers[fx] { self.schedule(buffer) }
+        }
     }
 
     /// A note of the mode (for Ra's Sequence and the trial round).
     func note(_ i: Int) {
-        guard enabled, ready, let b = notes[i % Sound.hijaz.count] else { return }
-        schedule(b)
+        queue.async {
+            guard self.enabled else { return }
+            if self.players.isEmpty { self.prepare() }
+            if let buffer = self.notes[i % Sound.hijaz.count] { self.schedule(buffer) }
+        }
     }
 
     private func schedule(_ b: AVAudioPCMBuffer) {
-        if !engine.isRunning { try? engine.start(); players.forEach { $0.play() } }
+        if !engine.isRunning {
+            do { try engine.start() } catch { return }
+        }
         let p = players[next]
         next = (next + 1) % players.count
         p.scheduleBuffer(b, at: nil, options: [.interrupts])

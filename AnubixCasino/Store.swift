@@ -112,29 +112,45 @@ final class Store {
     let fx = FX()
 
     private static let key = "anubix.state.v1"
+    @ObservationIgnored private let saveQueue = DispatchQueue(label: "Anubix.state", qos: .utility)
+    @ObservationIgnored private var usage: [String: Int] = [:]
+    private(set) var todayMinutes = 0
 
     init() {
+        let initial: AppState
         if let data = UserDefaults.standard.data(forKey: Store.key),
-           let st = try? JSONDecoder().decode(AppState.self, from: data) {
-            s = st
+           let saved = try? JSONDecoder().decode(AppState.self, from: data) {
+            initial = saved
         } else {
-            var st = AppState()
-            Store.seedDemo(&st)
-            s = st
+            var demo = AppState()
+            Store.seedDemo(&demo)
+            initial = demo
         }
-        shownWisdom = 0
-        shownWisdom = s.wisdom
+        s = initial
+        shownWisdom = initial.wisdom
+        usage = initial.usage
+        todayMinutes = initial.usage[Day.key(), default: 0] / 60
         touchDay()
         applySettings()
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(s) { UserDefaults.standard.set(data, forKey: Store.key) }
+        var snapshot = s
+        snapshot.usage = usage
+        saveQueue.async { [snapshot] in
+            if let data = try? JSONEncoder().encode(snapshot) {
+                UserDefaults.standard.set(data, forKey: Store.key)
+            }
+        }
+    }
+
+    func flushSaves() {
+        saveQueue.sync {}
     }
 
     func applySettings() {
         Haptic.enabled = s.settings.haptics
-        Sound.shared.enabled = s.settings.sound
+        Sound.shared.setEnabled(s.settings.sound)
     }
 
     /// Sample data so the progress screens aren't empty on first launch.
@@ -165,6 +181,8 @@ final class Store {
         st.tutorialDone = true
         st.settings = s.settings
         st.lastDay = Day.key(); st.streak = 1
+        usage.removeAll()
+        todayMinutes = 0
         s = st
         shownWisdom = 0
     }
@@ -177,6 +195,11 @@ final class Store {
     }
 
     // MARK: Navigation with "tomb doors"
+
+    func selectTab(_ tab: Screen) {
+        guard !navigating, screen.isTab, tab.isTab, tab != screen else { return }
+        screen = tab
+    }
 
     func go(_ to: Screen, doors: Bool = true) {
         guard !navigating, to != screen else { return }
@@ -193,8 +216,8 @@ final class Store {
             self.screen = to
             withAnimation(.easeOut(duration: 0.18)) { self.doorLight = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                self.navigating = false
                 withAnimation(.easeOut(duration: 0.55)) { self.doorsClosed = false; self.doorLight = false }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.navigating = false }
             }
         }
     }
@@ -275,20 +298,22 @@ final class Store {
     func tick(active: Bool) {
         guard active else { continuous = 0; return }
         let t = Day.key()
-        s.usage[t, default: 0] += 10
+        let seconds = usage[t, default: 0] + 10
+        usage[t] = seconds
         continuous += 10
-        if s.usage.count > 40 { s.usage = s.usage.filter { $0.key >= Day.key(-30) } }
+        if usage.count > 40 { usage = usage.filter { $0.key >= Day.key(-30) } }
+        let minutes = seconds / 60
+        if minutes != todayMinutes { todayMinutes = minutes }
+        save()
         guard modal == nil, screen != .splash, screen != .onboarding else { return }
         if s.settings.breakReminder && continuous >= 20 * 60 {
             continuous = 0
             present(L.breakTitle, L.breakText, [("Breathe for a minute", { self.go(.breath) }), ("OK", {})])
-        } else if s.settings.dailyLimit > 0, s.usage[t, default: 0] >= s.settings.dailyLimit * 60, s.limitShownDay != t {
+        } else if s.settings.dailyLimit > 0, seconds >= s.settings.dailyLimit * 60, s.limitShownDay != t {
             s.limitShownDay = t
             present(L.limitTitle, L.limitText, [("Got it", {})])
         }
     }
-
-    var todayMinutes: Int { s.usage[Day.key(), default: 0] / 60 }
 }
 
 // MARK: - Effects: particles and flying coins

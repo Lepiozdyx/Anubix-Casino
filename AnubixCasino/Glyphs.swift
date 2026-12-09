@@ -337,24 +337,46 @@ struct FlameIcon: View {
 struct SunDisk: View {
     var spin = true
     @Environment(\.reduceMotionAll) private var reduce
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var rotating = false
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !spin || reduce)) { tl in
-            let a = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 120) / 120 * .pi * 2
-            Canvas { ctx, size in
-                let k = min(size.width, size.height) / 200
-                ctx.translateBy(x: size.width / 2, y: size.height / 2)
-                ctx.scaleBy(x: k, y: k)
-                ctx.fill(Path(ellipseIn: CGRect(x: -98, y: -98, width: 196, height: 196)),
-                         with: .radialGradient(Gradient(colors: [Pal.gold1.opacity(0.5), Pal.gold1.opacity(0)]), center: .zero, startRadius: 40, endRadius: 98))
-                var r = ctx; r.rotate(by: .radians(reduce ? 0 : a))
-                Glyphs.rays(r, cx: 0, cy: 0, r1: 64, r2: 96, n: 24, color: .linearGradient(Gradient(colors: [Pal.gold1, Pal.gold3]), startPoint: CGPoint(x: 0, y: -96), endPoint: CGPoint(x: 0, y: 96)))
+        let active = spin && !reduce && scenePhase == .active
+        ZStack {
+            discLayer { context in
+                context.fill(Path(ellipseIn: CGRect(x: -98, y: -98, width: 196, height: 196)),
+                             with: .radialGradient(Gradient(colors: [Pal.gold1.opacity(0.5), Pal.gold1.opacity(0)]),
+                                                   center: .zero, startRadius: 40, endRadius: 98))
+            }
+            discLayer { context in
+                Glyphs.rays(context, cx: 0, cy: 0, r1: 64, r2: 96, n: 24,
+                            color: .linearGradient(Gradient(colors: [Pal.gold1, Pal.gold3]),
+                                                   startPoint: CGPoint(x: 0, y: -96), endPoint: CGPoint(x: 0, y: 96)))
+            }
+            .rotationEffect(.degrees(rotating ? 360 : 0))
+            .animation(active ? .linear(duration: 120).repeatForever(autoreverses: false) : nil, value: rotating)
+
+            discLayer { context in
                 let core = Path(ellipseIn: CGRect(x: -62, y: -62, width: 124, height: 124))
-                ctx.fill(core, with: .radialGradient(Gradient(colors: [Color(hex: 0xFFF3B0), Color(hex: 0xF2A33A), Color(hex: 0xC7402A)]), center: CGPoint(x: -18, y: -18), startRadius: 0, endRadius: 86))
-                ctx.stroke(core, with: .color(Pal.gold1), lineWidth: 3)
-                ctx.fill(Path(ellipseIn: CGRect(x: -36, y: -38, width: 34, height: 30)), with: .color(Color.white.opacity(0.3)))
+                let colors = [Color(hex: 0xFFF3B0), Color(hex: 0xF2A33A), Color(hex: 0xC7402A)]
+                context.fill(core, with: .radialGradient(Gradient(colors: colors), center: CGPoint(x: -18, y: -18),
+                                                        startRadius: 0, endRadius: 86))
+                context.stroke(core, with: .color(Pal.gold1), lineWidth: 3)
+                context.fill(Path(ellipseIn: CGRect(x: -36, y: -38, width: 34, height: 30)),
+                             with: .color(.white.opacity(0.3)))
             }
         }
+        .onChange(of: active, initial: true) { _, running in rotating = running }
         .aspectRatio(1, contentMode: .fit)
+    }
+
+    private func discLayer(_ draw: @escaping (GraphicsContext) -> Void) -> some View {
+        Canvas { context, size in
+            let scale = min(size.width, size.height) / 200
+            context.translateBy(x: size.width / 2, y: size.height / 2)
+            context.scaleBy(x: scale, y: scale)
+            draw(context)
+        }
     }
 }
 

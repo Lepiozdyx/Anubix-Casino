@@ -238,11 +238,10 @@ struct MemoryGameView: View {
         grid = (0..<5).map { _ in (0..<3).map { _ in pool.randomElement()! } }
         withAnimation { phase = .spinning; revealed = false; winRows = []; picks = []; targets = [] }
         status = "The reels are spinning…"
-        let cell = reels[0].strip.isEmpty ? 60 : max(44, (windowFrame.width - 16) / 5)
         await withTaskGroup(of: Void.self) { g in
             for i in 0..<5 {
                 let r = reels[i], fin = grid[i]
-                g.addTask { await r.spin(to: fin, index: i, cell: cell, reduce: reduce) }
+                g.addTask { await r.spin(to: fin, index: i, reduce: reduce) }
             }
         }
         guard !Task.isCancelled else { return }
